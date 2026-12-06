@@ -6,9 +6,7 @@
 // model, coordinate move tables and pruning tables built once at start-up,
 // then a node-budgeted search per cube. Deterministic by construction: every
 // limit is a count of search nodes, never the wall clock, so two runs write
-// the same bytes -- except for the wall-clock guard below, which only fires
-// past 50 s (practice takes ~13 s) and exists so a harder final set or a
-// slower grader ends the run with output written instead of timing out.
+// the same bytes.
 //
 // The search has two stages per cube. First it takes the first solution of
 // at most 22 moves (the house baseline's stopping rule), so every cube is
@@ -23,22 +21,6 @@
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-
-// Wall-clock guard (emergency only): the whole set gets one 60 s wall
-// budget, and a run past it is timed out and earns nothing. The node
-// budgets below still govern every normal run, so the guard never trips
-// there and two runs write the same bytes. It only fires if the final set
-// is much harder or the grader is much slower: then the search stops, the
-// best solution so far is kept, and cubes not yet searched still get an
-// (empty) solution.txt, so the run finishes inside the wall.
-const WALL_START = Date.now();
-const WALL_BUDGET_MS = 50000;
-let wallHit = false;
-function wallExpired() {
-  if (wallHit) return true;
-  if (Date.now() - WALL_START > WALL_BUDGET_MS) { wallHit = true; return true; }
-  return false;
-}
 
 const FACES = 'URFDLB';
 // Move number m = face * 3 + power: power 0 a quarter turn, 1 a half turn,
@@ -607,7 +589,6 @@ function solveOne(cube) {
   // depth is exhausted without one, 2 when `deadline` (a node count) is hit.
   function phase2(depth, togo, urtodf, urftodlf, frtobr, parity, last, deadline) {
     if (++spent > deadline) return 2;
-    if ((spent & 4095) === 0 && wallExpired()) return 2;
     if (togo === 0) return dist2(urtodf, urftodlf, frtobr, parity) === 0 ? 1 : 0;
     if (dist2(urtodf, urftodlf, frtobr, parity) > togo) return 0;
     const next = NEXT2[last];
@@ -647,7 +628,6 @@ function solveOne(cube) {
   // stopping at the first solution of at most 22 moves.
   function phase1First(depth, togo, flip, twist, frtobr, urftodlf, urtoul, ubtodf, parity, last, deadline) {
     if (++spent > deadline) { stop = true; return; }
-    if ((spent & 4095) === 0 && wallExpired()) { stop = true; return; }
     if (togo === 0) {
       if (dist1(flip, twist, (frtobr / N_SLICE2) | 0) === 0
         && (depth === 0 || !IN_MOVES2[path[depth - 1]])) {
@@ -678,7 +658,7 @@ function solveOne(cube) {
   }
 
   runStage1(STAGE1_CAP);
-  if (!best && !wallHit) runStage1(PER_AXIS); // the first cap ran out before any solution
+  if (!best) runStage1(PER_AXIS); // the first cap ran out before any solution
 
   // Stage 2: for each phase-1 depth, enumerate the subgroup states it
   // reaches and try a capped phase-2 search on the ones whose lower bound
@@ -696,7 +676,6 @@ function solveOne(cube) {
         if (enumDone || stop) return;
         if (++spent > PER_AXIS) { stop = true; return; }
         if (spent - enumStart > ENUM_PER_DEPTH) { enumDone = true; return; }
-        if ((spent & 4095) === 0 && wallExpired()) { stop = true; return; }
         if (togo === 0) {
           if (dist1(flip, twist, (frtobr / N_SLICE2) | 0) !== 0) return;
           if (depth !== 0 && IN_MOVES2[path[depth - 1]]) return;
@@ -714,7 +693,7 @@ function solveOne(cube) {
               if (bestLen <= STOP_AT) stop = true;
               return;
             }
-            if (r === 2) { if (wallHit || spent >= PER_AXIS) stop = true; return; } // wall hit, or this candidate is too expensive; move on
+            if (r === 2) { if (spent >= PER_AXIS) stop = true; return; } // this candidate is too expensive; move on
             if (stop) return;
           }
           return;
@@ -746,7 +725,6 @@ function solveCube(cube) {
   let best = null;
   let bestLen = 99;
   for (let ax = 0; ax < 3; ax++) {
-    if (wallHit) break; // wall budget gone: keep the best solution so far
     const target = ax === 0 ? cube : rotateCube(cube, ax);
     if (!target) continue;
     const moves = solveOne(target);
@@ -769,7 +747,7 @@ initTables();
 for (const id of readdirSync(INPUT).sort()) {
   const cube = parseFacelets(readFileSync(join(INPUT, id, 'cube.txt'), 'utf8').trim());
   if (!cube) throw new Error(id + '/cube.txt names no cube');
-  const moves = wallHit ? null : solveCube(cube); // past the wall: still write an (empty) solution.txt below
+  const moves = solveCube(cube);
   mkdirSync(join(OUTPUT, id), { recursive: true });
   writeFileSync(join(OUTPUT, id, 'solution.txt'), (moves ?? []).map(moveName).join(' ') + '\n');
 }
